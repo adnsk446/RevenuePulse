@@ -6,8 +6,9 @@ from typing import Any
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import plotly.graph_objects as go
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 
 
 def build_revenue_trend_plotly(periods: list[dict[str, Any]], title: str = "Revenue Trend") -> dict[str, Any]:
@@ -64,18 +65,21 @@ def render_monthly_revenue_png(periods: list[dict[str, Any]], out_path: Path) ->
     y = [p["total_revenue"] / 1000.0 for p in periods[-18:]]
     ma = [p.get("moving_avg_revenue", p["total_revenue"]) / 1000.0 for p in periods[-18:]]
 
-    fig, ax = plt.subplots(figsize=(7.5, 3.2), dpi=160)
+    fig = Figure(figsize=(7.5, 3.2), dpi=160)
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
     ax.plot(x, y, marker="o", linewidth=2.0, color="#0F4C81", label="Monthly Revenue")
     ax.plot(x, ma, linestyle="--", linewidth=1.6, color="#E07A5F", label="3M Moving Avg")
     ax.set_title("Monthly Revenue Trend (Thousands BRL)", fontsize=11, fontweight="bold")
     ax.set_ylabel("Revenue (K BRL)")
     ax.grid(True, alpha=0.25)
     ax.legend(frameon=False, fontsize=8)
-    plt.xticks(rotation=40, ha="right", fontsize=7)
-    plt.yticks(fontsize=8)
-    plt.tight_layout()
+    ax.tick_params(axis="x", labelrotation=40, labelsize=7)
+    for label in ax.get_xticklabels():
+        label.set_horizontalalignment("right")
+    ax.tick_params(axis="y", labelsize=8)
+    fig.tight_layout()
     fig.savefig(out_path, dpi=160)
-    plt.close(fig)
     return out_path
 
 
@@ -88,14 +92,15 @@ def render_category_bar_png(categories: list[dict[str, Any]], out_path: Path) ->
     labels = [c["category_name"].replace("_", " ").title() for c in reversed(top)]
     vals = [c["total_revenue"] / 1000.0 for c in reversed(top)]
 
-    fig, ax = plt.subplots(figsize=(7.5, 3.4), dpi=160)
+    fig = Figure(figsize=(7.5, 3.4), dpi=160)
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
     ax.barh(labels, vals, color="#2A9D8F")
     ax.set_title("Top 10 Product Categories by Revenue (Thousands BRL)", fontsize=11, fontweight="bold")
     ax.set_xlabel("Revenue (K BRL)")
     ax.grid(axis="x", alpha=0.25)
-    plt.xticks(fontsize=8)
-    plt.yticks(fontsize=8)
-    plt.tight_layout()
+    ax.tick_params(axis="x", labelsize=8)
+    ax.tick_params(axis="y", labelsize=8)
+    fig.tight_layout()
     fig.savefig(out_path, dpi=160)
-    plt.close(fig)
     return out_path
