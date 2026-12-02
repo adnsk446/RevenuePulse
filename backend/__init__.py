@@ -1,0 +1,1 @@
+"""RevenuePulse backend application package."""

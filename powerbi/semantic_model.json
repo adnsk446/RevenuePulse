@@ -1,0 +1,155 @@
+{
+  "model_name": "RevenuePulse Semantic Model",
+  "source_database": {
+    "engine": "PostgreSQL 16",
+    "host": "localhost",
+    "port": 5432,
+    "database": "revenuepulse_db",
+    "schema": "public"
+  },
+  "date_table": {
+    "table": "dim_date",
+    "date_column": "date_key",
+    "mark_as_date_table": true
+  },
+  "tables": [
+    {
+      "name": "fact_sales",
+      "role": "Fact",
+      "primary_columns": [
+        "order_id",
+        "order_item_id",
+        "date_key",
+        "order_purchase_timestamp",
+        "order_status",
+        "customer_unique_id",
+        "customer_location_id",
+        "product_id",
+        "seller_id",
+        "item_revenue",
+        "freight_value",
+        "total_revenue",
+        "delivery_days"
+      ]
+    },
+    {
+      "name": "dim_date",
+      "role": "Dimension (Date Table)",
+      "key_column": "date_key"
+    },
+    {
+      "name": "dim_products",
+      "role": "Dimension",
+      "key_column": "product_id"
+    },
+    {
+      "name": "dim_regions",
+      "role": "Dimension",
+      "key_column": "location_id"
+    },
+    {
+      "name": "dim_customers",
+      "role": "Dimension",
+      "key_column": "customer_unique_id"
+    },
+    {
+      "name": "vw_customer_rfm",
+      "role": "Analytical View",
+      "key_column": "customer_unique_id"
+    },
+    {
+      "name": "vw_payment_performance",
+      "role": "Analytical View"
+    },
+    {
+      "name": "vw_anomaly_summary",
+      "role": "Monitoring View"
+    }
+  ],
+  "relationships": [
+    {
+      "from_table": "fact_sales",
+      "from_column": "date_key",
+      "to_table": "dim_date",
+      "to_column": "date_key",
+      "cardinality": "ManyToOne",
+      "cross_filter": "Single"
+    },
+    {
+      "from_table": "fact_sales",
+      "from_column": "product_id",
+      "to_table": "dim_products",
+      "to_column": "product_id",
+      "cardinality": "ManyToOne",
+      "cross_filter": "Single"
+    },
+    {
+      "from_table": "fact_sales",
+      "from_column": "customer_location_id",
+      "to_table": "dim_regions",
+      "to_column": "location_id",
+      "cardinality": "ManyToOne",
+      "cross_filter": "Single"
+    },
+    {
+      "from_table": "fact_sales",
+      "from_column": "customer_unique_id",
+      "to_table": "dim_customers",
+      "to_column": "customer_unique_id",
+      "cardinality": "ManyToOne",
+      "cross_filter": "Single"
+    },
+    {
+      "from_table": "vw_customer_rfm",
+      "from_column": "customer_unique_id",
+      "to_table": "dim_customers",
+      "to_column": "customer_unique_id",
+      "cardinality": "OneToOne",
+      "cross_filter": "Single"
+    }
+  ],
+  "report_pages": [
+    {
+      "page": "1. Revenue Overview",
+      "kpis": ["Total Revenue (GMV)", "Item Product Revenue", "Freight Revenue", "Recognized Orders", "Average Order Value"],
+      "visuals": ["Monthly Revenue Trend Line", "Item vs Freight Stacked Bar", "Top 5 Categories Bar"],
+      "slicers": ["dim_date[year_num]", "dim_regions[region_macro]", "fact_sales[order_status]"]
+    },
+    {
+      "page": "2. Sales Performance",
+      "kpis": ["Units Sold", "Average Item Price", "Freight to GMV %", "Avg Delivery Days"],
+      "visuals": ["Daily Order & Units Area Chart", "Payment Method Share Donut (vw_payment_performance)", "Order Status Breakdown"],
+      "slicers": ["dim_date[year_month]", "dim_products[category_name_english]"]
+    },
+    {
+      "page": "3. Product and Category Analysis",
+      "kpis": ["Total Revenue (GMV)", "Units Sold", "Category Revenue Share %"],
+      "visuals": ["Top 15 Categories Horizontal Bar", "Category Revenue Treemap", "Top & Bottom Products Table"],
+      "slicers": ["dim_products[category_name_english]", "dim_date[year_num]"]
+    },
+    {
+      "page": "4. Regional Performance",
+      "kpis": ["Total Revenue (GMV)", "Regional Revenue Share %", "Avg Delivery Days"],
+      "visuals": ["Brazil State Choropleth / Filled Map", "Macro-Region Revenue vs Delivery Days Combo", "Top Cities Table"],
+      "slicers": ["dim_regions[region_macro]", "dim_regions[state]"]
+    },
+    {
+      "page": "5. Customer Analytics",
+      "kpis": ["Unique Customers", "Repeat Customers", "Repeat Customer Rate %", "Mean Customer LTV"],
+      "visuals": ["RFM Segment Revenue Share Donut", "Frequency Distribution Bar", "Top Customers Table"],
+      "slicers": ["vw_customer_rfm[rfm_segment]", "vw_customer_rfm[region_macro]"]
+    },
+    {
+      "page": "6. Revenue Growth",
+      "kpis": ["MoM Revenue Growth %", "QoQ Revenue Growth %", "YoY Revenue Growth %", "Running Total Revenue"],
+      "visuals": ["MoM Growth Waterfall / Bar", "Actual vs Rolling 3M Average Line", "Cumulative Running Total Area"],
+      "slicers": ["dim_date[year_num]", "dim_date[quarter_num]"]
+    },
+    {
+      "page": "7. Anomaly Detection",
+      "kpis": ["Total Anomalies", "High or Critical Anomalies", "Max Anomaly Deviation %"],
+      "visuals": ["Anomaly Deviation % Timeline Scatter", "Severity Distribution Donut", "Anomaly Explanation Audit Table"],
+      "slicers": ["vw_anomaly_summary[severity]", "vw_anomaly_summary[metric_name]", "vw_anomaly_summary[detection_method]"]
+    }
+  ]
+}

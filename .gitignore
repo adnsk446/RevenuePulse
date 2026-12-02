@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & Secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Local PostgreSQL test data & Chrome debug profile
+.pgdata/
+pgdata/
+*.db
+*.sqlite3
+.chrome-debug-profile/
+
+# Data & Generated Artifacts (keep sample/ committed if desired)
+data/raw/*.csv
+data/processed/*.csv
+data/processed/*.parquet
+reports/*.pdf
+!reports/.gitkeep
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Logs
+logs/
+*.log
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

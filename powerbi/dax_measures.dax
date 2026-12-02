@@ -1,0 +1,137 @@
+// RevenuePulse Power BI DAX Measures
+// Semantic Model: fact_sales (Fact) -> dim_date, dim_products, dim_regions, dim_customers
+// Plus summary/monitoring views: vw_anomaly_summary, vw_customer_rfm, vw_payment_performance
+
+// =====================================================================
+// Core Revenue & Sales Measures
+// =====================================================================
+Total Revenue (GMV) =
+SUMX (
+    FILTER ( fact_sales, NOT ( fact_sales[order_status] IN { "canceled", "unavailable" } ) ),
+    fact_sales[total_revenue]
+)
+
+Item Product Revenue =
+SUMX (
+    FILTER ( fact_sales, NOT ( fact_sales[order_status] IN { "canceled", "unavailable" } ) ),
+    fact_sales[item_revenue]
+)
+
+Freight Revenue =
+SUMX (
+    FILTER ( fact_sales, NOT ( fact_sales[order_status] IN { "canceled", "unavailable" } ) ),
+    fact_sales[freight_value]
+)
+
+Freight to GMV % =
+DIVIDE ( [Freight Revenue], [Total Revenue (GMV)], 0 )
+
+Recognized Orders =
+CALCULATE (
+    DISTINCTCOUNT ( fact_sales[order_id] ),
+    NOT ( fact_sales[order_status] IN { "canceled", "unavailable" } )
+)
+
+Units Sold =
+CALCULATE (
+    COUNTROWS ( fact_sales ),
+    NOT ( fact_sales[order_status] IN { "canceled", "unavailable" } )
+)
+
+Average Order Value =
+DIVIDE ( [Total Revenue (GMV)], [Recognized Orders], 0 )
+
+Average Item Price =
+DIVIDE ( [Item Product Revenue], [Units Sold], 0 )
+
+// =====================================================================
+// Time Intelligence & Revenue Growth Measures (Requires dim_date marked as Date Table)
+// =====================================================================
+Previous Month Revenue =
+CALCULATE ( [Total Revenue (GMV)], DATEADD ( dim_date[date_key], -1, MONTH ) )
+
+MoM Revenue Growth % =
+VAR PrevRev = [Previous Month Revenue]
+RETURN
+    IF ( ISBLANK ( PrevRev ) || PrevRev = 0, BLANK (), DIVIDE ( [Total Revenue (GMV)] - PrevRev, PrevRev ) )
+
+Previous Quarter Revenue =
+CALCULATE ( [Total Revenue (GMV)], DATEADD ( dim_date[date_key], -1, QUARTER ) )
+
+QoQ Revenue Growth % =
+VAR PrevQtrRev = [Previous Quarter Revenue]
+RETURN
+    IF ( ISBLANK ( PrevQtrRev ) || PrevQtrRev = 0, BLANK (), DIVIDE ( [Total Revenue (GMV)] - PrevQtrRev, PrevQtrRev ) )
+
+Previous Year Revenue =
+CALCULATE ( [Total Revenue (GMV)], SAMEPERIODLASTYEAR ( dim_date[date_key] ) )
+
+YoY Revenue Growth % =
+VAR PrevYearRev = [Previous Year Revenue]
+RETURN
+    IF ( ISBLANK ( PrevYearRev ) || PrevYearRev = 0, BLANK (), DIVIDE ( [Total Revenue (GMV)] - PrevYearRev, PrevYearRev ) )
+
+Running Total Revenue =
+CALCULATE (
+    [Total Revenue (GMV)],
+    FILTER ( ALLSELECTED ( dim_date[date_key] ), dim_date[date_key] <= MAX ( dim_date[date_key] ) )
+)
+
+Rolling 3M Average Revenue =
+AVERAGEX (
+    DATESINPERIOD ( dim_date[date_key], LASTDATE ( dim_date[date_key] ), -3, MONTH ),
+    [Total Revenue (GMV)]
+)
+
+// =====================================================================
+// Product, Regional & Customer Measures
+// =====================================================================
+Category Revenue Share % =
+DIVIDE (
+    [Total Revenue (GMV)],
+    CALCULATE ( [Total Revenue (GMV)], ALL ( dim_products[category_name_english] ) ),
+    0
+)
+
+Regional Revenue Share % =
+DIVIDE (
+    [Total Revenue (GMV)],
+    CALCULATE ( [Total Revenue (GMV)], ALL ( dim_regions ) ),
+    0
+)
+
+Unique Customers =
+CALCULATE (
+    DISTINCTCOUNT ( fact_sales[customer_unique_id] ),
+    NOT ( fact_sales[order_status] IN { "canceled", "unavailable" } )
+)
+
+Repeat Customers =
+CALCULATE (
+    COUNTROWS ( vw_customer_rfm ),
+    vw_customer_rfm[frequency] >= 2
+)
+
+Repeat Customer Rate % =
+DIVIDE ( [Repeat Customers], COUNTROWS ( vw_customer_rfm ), 0 )
+
+Mean Customer LTV =
+AVERAGE ( vw_customer_rfm[monetary_value] )
+
+Avg Delivery Days =
+AVERAGE ( fact_sales[delivery_days] )
+
+// =====================================================================
+// Anomaly Detection Measures
+// =====================================================================
+Total Anomalies =
+COUNTROWS ( vw_anomaly_summary )
+
+High or Critical Anomalies =
+CALCULATE (
+    COUNTROWS ( vw_anomaly_summary ),
+    vw_anomaly_summary[severity] IN { "high", "critical" }
+)
+
+Max Anomaly Deviation % =
+MAXX ( vw_anomaly_summary, ABS ( vw_anomaly_summary[deviation_pct] ) )
