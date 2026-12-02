@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import Engine
 
@@ -59,21 +60,16 @@ def get_customer_analytics(
     ref_date = df["last_order_at"].max()
     df["recency_days"] = (ref_date - df["last_order_at"]).dt.days.astype(int)
 
-    def _assign_segment(row: pd.Series) -> str:
-        freq = int(row["frequency"])
-        val = float(row["monetary_value"])
-        rec = int(row["recency_days"])
-        if freq >= 3 and val >= 500:
-            return "VIP Loyal"
-        if freq >= 2:
-            return "Repeat Buyer"
-        if rec <= 90:
-            return "Recent One-Time"
-        if rec <= 180:
-            return "At Risk"
-        return "Dormant"
-
-    df["rfm_segment"] = df.apply(_assign_segment, axis=1)
+    df["rfm_segment"] = np.select(
+        [
+            (df["frequency"] >= 3) & (df["monetary_value"] >= 500),
+            df["frequency"] >= 2,
+            df["recency_days"] <= 90,
+            df["recency_days"] <= 180,
+        ],
+        ["VIP Loyal", "Repeat Buyer", "Recent One-Time", "At Risk"],
+        default="Dormant",
+    )
 
     total_cust = len(df)
     repeat_cust = int((df["frequency"] >= 2).sum())

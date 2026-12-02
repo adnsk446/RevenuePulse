@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     database_url: str = Field(default="", alias="DATABASE_URL")
     readonly_database_url: str = Field(default="", alias="READONLY_DATABASE_URL")
 
-    sql_query_timeout_seconds: int = Field(default=10, ge=1, le=120, alias="SQL_QUERY_TIMEOUT_SECONDS")
+    sql_query_timeout_seconds: int = Field(default=25, ge=1, le=120, alias="SQL_QUERY_TIMEOUT_SECONDS")
     sql_max_rows: int = Field(default=500, ge=1, le=5000, alias="SQL_MAX_ROWS")
 
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")

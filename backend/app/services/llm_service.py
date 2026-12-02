@@ -2,11 +2,11 @@
 
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass
 from typing import TypeVar
 
+from google.genai import types
+from google.genai.errors import APIError
 from pydantic import BaseModel
 
 from backend.app.config import get_settings
@@ -15,6 +15,16 @@ from backend.app.utils.logging import get_logger
 logger = get_logger("services.llm")
 
 TModel = TypeVar("TModel", bound=BaseModel)
+
+FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest",
+)
+
+# Short-lived in-process cooldown (epoch seconds) for models that returned 429/404
+_MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
+_QUOTA_COOLDOWN_SECONDS = 300.0
 
 
 @dataclass
@@ -28,12 +38,29 @@ class LLMResponse:
     attempts: int = 0
 
 
+def _is_non_retryable_error(exc: Exception) -> tuple[bool, bool]:
+    """Return (is_permanent, is_quota_or_missing_model)."""
+    if isinstance(exc, APIError):
+        code = getattr(exc, "code", None)
+        if code in (400, 401, 403):
+            return True, False
+        if code in (404, 429):
+            return True, True
+    msg = str(exc).upper()
+    if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "404" in msg or "NOT_FOUND" in msg:
+        return True, True
+    if "401" in msg or "403" in msg or "API_KEY_INVALID" in msg:
+        return True, False
+    return False, False
+
+
 class GeminiService:
-    """Wrapper around `google-genai` with timeouts, bounded retries, and safe fallback."""
+    """Wrapper around `google-genai` with strict HTTP timeouts, smart model fallback, and bounded retries."""
 
     def __init__(self) -> None:
         self._settings = get_settings()
         self._client = None
+        self._client_timeout_s: int | None = None
 
     @property
     def is_configured(self) -> bool:
@@ -46,29 +73,49 @@ class GeminiService:
     def _get_client(self):
         if not self.is_configured:
             return None
-        if self._client is None:
+        timeout_s = self._settings.llm_timeout_seconds
+        if self._client is None or self._client_timeout_s != timeout_s:
             from google import genai
 
-            self._client = genai.Client(api_key=self._settings.gemini_api_key.strip())
+            self._client = genai.Client(
+                api_key=self._settings.gemini_api_key.strip(),
+                http_options=types.HttpOptions(timeout=timeout_s * 1000),
+            )
+            self._client_timeout_s = timeout_s
         return self._client
 
-    def _call_interactions(self, prompt: str, system_instruction: str | None = None) -> str:
+    def _candidate_models(self) -> list[str]:
+        now = time.time()
+        ordered = [self.model_name] + [m for m in FALLBACK_GEMINI_MODELS if m != self.model_name]
+        available = [m for m in ordered if _MODEL_COOLDOWN_UNTIL.get(m, 0.0) <= now]
+        return available or [self.model_name]
+
+    def _call_generate_content(
+        self,
+        model: str,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        response_mime_type: str | None = None,
+    ) -> str:
         client = self._get_client()
         if client is None:
             raise RuntimeError("GEMINI_API_KEY is not configured.")
 
-        kwargs: dict = {
-            "model": self.model_name,
-            "input": prompt,
-            "store": False,
-        }
+        cfg_kwargs: dict = {"temperature": 0.1}
         if system_instruction:
-            kwargs["system_instruction"] = system_instruction
+            cfg_kwargs["system_instruction"] = system_instruction
+        if response_mime_type:
+            cfg_kwargs["response_mime_type"] = response_mime_type
 
-        interaction = client.interactions.create(**kwargs)
-        text = getattr(interaction, "output_text", None)
-        if text is None:
-            raise RuntimeError("Gemini interaction returned empty output_text.")
+        resp = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config=types.GenerateContentConfig(**cfg_kwargs),
+        )
+        text = getattr(resp, "text", None)
+        if not text:
+            raise RuntimeError(f"Gemini model '{model}' returned empty text.")
         return str(text).strip()
 
     def generate_text(
@@ -76,8 +123,9 @@ class GeminiService:
         prompt: str,
         *,
         system_instruction: str | None = None,
+        response_mime_type: str | None = None,
     ) -> LLMResponse:
-        """Invoke Gemini with bounded exponential backoff and request timeout."""
+        """Invoke Gemini with bounded retries on transient errors and instant fallback on quota/429."""
         if not self.is_configured:
             return LLMResponse(
                 ok=False,
@@ -86,35 +134,60 @@ class GeminiService:
                 attempts=0,
             )
 
-        max_attempts = 1 + self._settings.llm_max_retries
-        timeout_s = self._settings.llm_timeout_seconds
-        last_err: str = "Unknown LLM error"
+        max_transient_attempts = 1 + self._settings.llm_max_retries
+        last_err = "Unknown LLM error"
+        total_attempts = 0
 
-        for attempt in range(1, max_attempts + 1):
-            try:
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    fut = pool.submit(self._call_interactions, prompt, system_instruction)
-                    output = fut.result(timeout=timeout_s)
-                return LLMResponse(
-                    ok=True,
-                    text=output,
-                    model=self.model_name,
-                    attempts=attempt,
-                )
-            except FuturesTimeout:
-                last_err = f"Gemini request timed out after {timeout_s}s"
-            except Exception as exc:
-                last_err = f"{type(exc).__name__}: {exc}"
-
-            logger.warning("Gemini attempt %d/%d failed: %s", attempt, max_attempts, last_err)
-            if attempt < max_attempts:
-                time.sleep(min(2 ** (attempt - 1), 4))
+        for candidate_model in self._candidate_models():
+            for attempt in range(1, max_transient_attempts + 1):
+                total_attempts += 1
+                try:
+                    output = self._call_generate_content(
+                        candidate_model,
+                        prompt,
+                        system_instruction=system_instruction,
+                        response_mime_type=response_mime_type,
+                    )
+                    if candidate_model != self.model_name:
+                        logger.info(
+                            "Gemini succeeded via fallback model %s (primary %s unavailable/rate-limited)",
+                            candidate_model,
+                            self.model_name,
+                        )
+                    return LLMResponse(
+                        ok=True,
+                        text=output,
+                        model=candidate_model,
+                        attempts=total_attempts,
+                    )
+                except Exception as exc:
+                    last_err = f"{type(exc).__name__}: {exc}"
+                    is_perm, try_next_model = _is_non_retryable_error(exc)
+                    logger.warning(
+                        "Gemini %s attempt %d/%d failed: %s",
+                        candidate_model,
+                        attempt,
+                        max_transient_attempts,
+                        last_err[:240],
+                    )
+                    if try_next_model:
+                        _MODEL_COOLDOWN_UNTIL[candidate_model] = time.time() + _QUOTA_COOLDOWN_SECONDS
+                        break  # Immediately try fallback model instead of retrying 429/404
+                    if is_perm:
+                        return LLMResponse(
+                            ok=False,
+                            model=candidate_model,
+                            error=last_err,
+                            attempts=total_attempts,
+                        )
+                    if attempt < max_transient_attempts:
+                        time.sleep(min(2 ** (attempt - 1), 3))
 
         return LLMResponse(
             ok=False,
             model=self.model_name,
             error=last_err,
-            attempts=max_attempts,
+            attempts=total_attempts,
         )
 
     def generate_json(
@@ -130,7 +203,11 @@ class GeminiService:
             f"{prompt}\n\n"
             f"Return ONLY valid JSON (no markdown fences) matching this JSON Schema:\n{schema_hint}"
         )
-        resp = self.generate_text(strict_prompt, system_instruction=system_instruction)
+        resp = self.generate_text(
+            strict_prompt,
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+        )
         if not resp.ok:
             return None, resp
 

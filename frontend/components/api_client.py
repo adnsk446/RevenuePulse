@@ -14,10 +14,11 @@ def get_backend_url() -> str:
     return os.getenv("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
-def _request(method: str, path: str, *, timeout: float = 45.0, **kwargs: Any) -> Any:
+def _request(method: str, path: str, *, timeout: float = 60.0, **kwargs: Any) -> Any:
     url = f"{get_backend_url()}{path}"
+    http_timeout = httpx.Timeout(connect=5.0, read=timeout, write=30.0, pool=10.0)
     try:
-        with httpx.Client(timeout=timeout, trust_env=False) as client:
+        with httpx.Client(timeout=http_timeout, trust_env=False) as client:
             resp = client.request(method, url, **kwargs)
         if resp.status_code >= 400:
             try:
@@ -27,6 +28,14 @@ def _request(method: str, path: str, *, timeout: float = 45.0, **kwargs: Any) ->
                 msg = resp.text
             raise BackendClientError(f"API {resp.status_code}: {msg}")
         return resp
+    except httpx.ReadTimeout as exc:
+        raise BackendClientError(
+            f"FastAPI backend at {get_backend_url()} is reachable, but '{path}' timed out after {timeout:.0f}s."
+        ) from exc
+    except httpx.ConnectTimeout as exc:
+        raise BackendClientError(
+            f"Timed out connecting to FastAPI backend at {get_backend_url()}. Ensure FastAPI is running."
+        ) from exc
     except httpx.RequestError as exc:
         raise BackendClientError(
             f"Cannot connect to FastAPI backend at {get_backend_url()}: {exc}"
