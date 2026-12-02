@@ -39,15 +39,22 @@ class LLMResponse:
 
 
 def _is_non_retryable_error(exc: Exception) -> tuple[bool, bool]:
-    """Return (is_permanent, is_quota_or_missing_model)."""
+    """Return (is_permanent, is_quota_or_unavailable_model)."""
     if isinstance(exc, APIError):
         code = getattr(exc, "code", None)
         if code in (400, 401, 403):
             return True, False
-        if code in (404, 429):
+        if code in (404, 429, 503):
             return True, True
     msg = str(exc).upper()
-    if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "404" in msg or "NOT_FOUND" in msg:
+    if (
+        "429" in msg
+        or "RESOURCE_EXHAUSTED" in msg
+        or "404" in msg
+        or "NOT_FOUND" in msg
+        or "503" in msg
+        or "UNAVAILABLE" in msg
+    ):
         return True, True
     if "401" in msg or "403" in msg or "API_KEY_INVALID" in msg:
         return True, False

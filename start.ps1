@@ -18,14 +18,27 @@ if (-not (Test-Path $Py)) {
     throw "Virtual environment not found at '$Py'. Create it with: py -3.12 -m venv .venv"
 }
 
-function Assert-PortFree {
+function Stop-PortProcess {
     param([int]$Port, [string]$ServiceName)
     $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-    if ($listeners) {
-        $owningPid = ($listeners | Select-Object -First 1).OwningProcess
-        $procName = (Get-Process -Id $owningPid -ErrorAction SilentlyContinue).ProcessName
-        throw "Port $Port required by $ServiceName is already in use by PID $owningPid ($procName). Stop it first (Stop-Process -Id $owningPid) or pass a different port."
+    if (-not $listeners) {
+        return
     }
+    $pids = $listeners | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 0 }
+    foreach ($owningPid in $pids) {
+        $procName = (Get-Process -Id $owningPid -ErrorAction SilentlyContinue).ProcessName
+        Write-Host "Port $Port ($ServiceName) is in use by PID $owningPid ($procName). Stopping it before restart..."
+        Stop-Process -Id $owningPid -Force -ErrorAction SilentlyContinue
+    }
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+        $stillListening = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+        if (-not $stillListening) {
+            return
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Unable to free port $Port ($ServiceName) after stopping PID $($pids -join ', ')."
 }
 
 function Assert-DatabaseReady {
@@ -92,22 +105,22 @@ try {
         }
         "backend" {
             Assert-DatabaseReady
-            Assert-PortFree -Port $ApiPort -ServiceName "FastAPI backend"
+            Stop-PortProcess -Port $ApiPort -ServiceName "FastAPI backend"
             Write-Host "Starting FastAPI backend on http://${BackendHost}:${ApiPort} ..."
             & $Py -m uvicorn backend.app.main:app --host $BackendHost --port "$ApiPort"
             exit $LASTEXITCODE
         }
         "frontend" {
             $env:BACKEND_URL = "http://${BackendHost}:${ApiPort}"
-            Assert-PortFree -Port $UiPort -ServiceName "Streamlit frontend"
+            Stop-PortProcess -Port $UiPort -ServiceName "Streamlit frontend"
             Write-Host "Starting Streamlit frontend on http://127.0.0.1:${UiPort} (BACKEND_URL=$($env:BACKEND_URL)) ..."
             & $Py @streamlitArgs
             exit $LASTEXITCODE
         }
         "all" {
             Assert-DatabaseReady
-            Assert-PortFree -Port $ApiPort -ServiceName "FastAPI backend"
-            Assert-PortFree -Port $UiPort -ServiceName "Streamlit frontend"
+            Stop-PortProcess -Port $ApiPort -ServiceName "FastAPI backend"
+            Stop-PortProcess -Port $UiPort -ServiceName "Streamlit frontend"
 
             $backendUrl = "http://${BackendHost}:${ApiPort}"
             $healthUrl = "$backendUrl/api/health"
